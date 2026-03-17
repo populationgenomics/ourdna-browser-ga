@@ -1,15 +1,18 @@
 Enable usage logs for the relevant project. You will need to know the bucket that the logs appear in.
 Fill in the `.env` file.
 
-**Important Note:** Ensure the `$USAGE_LOGS_BUCKET` variable is set to the raw bucket name *without* the `gs://` prefix (e.g., `usage-logs-test-bucket`, not `gs://usage-logs-test-bucket`). Eventarc requires the bucket name strictly in this format.
+> [!NOTE]
+> Ensure the `$USAGE_LOGS_BUCKET` variable is set to the raw bucket name *without* the `gs://` prefix (e.g., `usage-logs-test-bucket`, not `gs://usage-logs-test-bucket`).
+> Eventarc requires the bucket name strictly in this format.
 
 # Set up the BQ tables
-First, create a dataset in your target BigQuery project:
+
+First, create a dataset in your target BigQuery project.
 ```shell
 bq --project_id=$BQ_PROJECT_ID mk --dataset $BQ_PROJECT_ID:$BQ_DATASET_NAME
 ```
 
-Create a table with the appropriate schema matching your CSV headers:
+Create a table with the appropriate schema matching your CSV headers.
 ```shell
 bq --project_id=$BQ_PROJECT_ID mk \
   --table \
@@ -18,12 +21,26 @@ bq --project_id=$BQ_PROJECT_ID mk \
 ```
 
 # Set up the cloud function
-Create a service account to invoke the cloud function:
+
+## The function body
+
+Create a new service account to execute the function. 
+This is the identity that the function assumes while it's running.
 ```shell
-gcloud iam service-accounts create bq-export-invoker --project=$LOGS_PROJECT_ID
+gcloud iam service-accounts create bq-export-runtime \
+  --project=$LOGS_PROJECT_ID \
+  --display-name="BQ Export Runtime Service Account"
 ```
 
-Create the cloud function:
+Grant this new service account the BigQuery Data Editor role so it can write to the usage logs table. 
+Note that this is granted on the $BQ_PROJECT_ID where the table resides.
+```shell
+gcloud projects add-iam-policy-binding $BQ_PROJECT_ID \
+  --member="serviceAccount:bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
+  --role="roles/bigquery.dataEditor"
+```
+
+Create the cloud function.
 ```shell
 gcloud run deploy export-to-bq \
   --project $LOGS_PROJECT_ID \
@@ -31,6 +48,7 @@ gcloud run deploy export-to-bq \
   --function export_usage_logs \
   --base-image python311 \
   --region australia-southeast1 \
+  --service-account bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com \
   --no-allow-unauthenticated \
   --set-env-vars BQ_PROJECT_ID=$BQ_PROJECT_ID \
   --set-env-vars BQ_DATASET_NAME=$BQ_DATASET_NAME \
@@ -38,7 +56,17 @@ gcloud run deploy export-to-bq \
 ```
 Select yes when prompted to create an Artifact Registry Docker repo.
 
-Give the service account you created earlier permission to trigger the cloud function:
+## The eventarc trigger
+
+Create a service account to invoke the cloud function. 
+This is the identity that Eventarc uses to trigger the service.
+```shell
+gcloud iam service-accounts create bq-export-invoker \
+  --project=$LOGS_PROJECT_ID \
+  --display-name="Invokes the export-to-bq Cloud Function via Eventarc"
+```
+
+Give the service account permission to trigger the cloud function.
 ```shell
 gcloud run services add-iam-policy-binding export-to-bq \
   --region=australia-southeast1 \
@@ -46,14 +74,14 @@ gcloud run services add-iam-policy-binding export-to-bq \
   --role="roles/run.invoker" --project=$LOGS_PROJECT_ID
 ```
 
-Grant the service account permission to receive Eventarc events:
+Grant the service account permission to receive Eventarc events.
 ```shell
 gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
   --member="serviceAccount:bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
   --role="roles/eventarc.eventReceiver"
 ```
 
-Grant the Cloud Storage service account permission to publish events:
+Grant the Cloud Storage service account permission to publish events.
 ```shell
 PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
 gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
@@ -61,7 +89,7 @@ gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
   --role="roles/pubsub.publisher"
 ```
 
-Create an EventArc trigger:
+Create an EventArc trigger.
 ```shell
 gcloud eventarc triggers create logs-updated \
   --location=australia-southeast1 \
