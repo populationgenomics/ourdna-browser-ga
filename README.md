@@ -81,6 +81,16 @@ gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
   --role="roles/eventarc.eventReceiver"
 ```
 
+Allow the Pub/Sub service agent to create authentication tokens for the invoker service account. 
+This is required for Eventarc to invoke a private Cloud Run service.
+```shell
+PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
+gcloud iam service-accounts add-iam-policy-binding bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com \
+  --project=$LOGS_PROJECT_ID \
+  --role="roles/iam.serviceAccountTokenCreator" \
+  --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-pubsub.iam.gserviceaccount.com"
+```
+
 Grant the Cloud Storage service account permission to publish events.
 ```shell
 PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
