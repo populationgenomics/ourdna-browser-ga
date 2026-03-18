@@ -1,18 +1,23 @@
+# README-update.md
+
 Enable usage logs for the relevant project. You will need to know the bucket that the logs appear in.
-Fill in the `.env` file.
 
 > [!NOTE]
 > Ensure the `$USAGE_LOGS_BUCKET` variable is set to the raw bucket name *without* the `gs://` prefix (e.g., `usage-logs-test-bucket`, not `gs://usage-logs-test-bucket`).
 > Eventarc requires the bucket name strictly in this format.
 
-# Set up the BQ tables
+Fill in the `.env` file with the required project and resource names.
+
+---
+
+### Step 1: Set up the BigQuery Tables
 
 First, create a dataset in your target BigQuery project.
 ```shell
 bq --project_id=$BQ_PROJECT_ID mk --dataset $BQ_PROJECT_ID:$BQ_DATASET_NAME
 ```
 
-Create a table with the appropriate schema matching your CSV headers.
+Next, create the destination table with the correct schema for the usage logs.
 ```shell
 bq --project_id=$BQ_PROJECT_ID mk \
   --table \
@@ -20,93 +25,119 @@ bq --project_id=$BQ_PROJECT_ID mk \
   $BQ_DATASET_NAME.$BQ_LOGS_TABLE_NAME
 ```
 
-# Set up the cloud function
+---
 
-## The function body
+### Step 2: Configure Service Accounts and IAM Permissions
 
-Create a new service account to execute the function. 
-This is the identity that the function assumes while it's running.
-```shell
-gcloud iam service-accounts create bq-export-runtime \
-  --project=$LOGS_PROJECT_ID \
-  --display-name="BQ Export Runtime Service Account"
-```
+This section sets up all the identities and permissions required for the Cloud Run service, the Eventarc trigger, and the underlying Google Cloud services to communicate securely.
 
-Grant this new service account the BigQuery Data Editor role so it can write to the usage logs table. 
-Note that this is granted on the $BQ_PROJECT_ID where the table resides.
-```shell
-gcloud projects add-iam-policy-binding $BQ_PROJECT_ID \
-  --member="serviceAccount:bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
-  --role="roles/bigquery.dataEditor"
-```
+#### A. Runtime Identity (`bq-export-runtime`)
 
-Create the cloud function.
-```shell
-gcloud run deploy export-to-bq \
-  --project $LOGS_PROJECT_ID \
-  --source ./cloud-functions/ \
-  --function export_usage_logs \
-  --base-image python311 \
-  --region australia-southeast1 \
-  --service-account bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com \
-  --no-allow-unauthenticated \
-  --set-env-vars BQ_PROJECT_ID=$BQ_PROJECT_ID \
-  --set-env-vars BQ_DATASET_NAME=$BQ_DATASET_NAME \
-  --set-env-vars BQ_LOGS_TABLE_NAME=$BQ_LOGS_TABLE_NAME
-```
-Select yes when prompted to create an Artifact Registry Docker repo.
+This service account is the identity the Cloud Run service assumes while executing.
 
-## The eventarc trigger
+1.  **Create the service account:**
+    ```shell
+    gcloud iam service-accounts create bq-export-runtime \
+      --project=$LOGS_PROJECT_ID \
+      --display-name="BQ Export Runtime Service Account"
+    ```
 
-Create a service account to invoke the cloud function. 
-This is the identity that Eventarc uses to trigger the service.
-```shell
-gcloud iam service-accounts create bq-export-invoker \
-  --project=$LOGS_PROJECT_ID \
-  --display-name="Invokes the export-to-bq Cloud Function via Eventarc"
-```
+2.  **Grant it permission to write to BigQuery:** This allows the function to insert data into the target table in the separate BigQuery project.
+    ```shell
+    gcloud projects add-iam-policy-binding $BQ_PROJECT_ID \
+      --member="serviceAccount:bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
+      --role="roles/bigquery.dataEditor"
+    ```
 
-Give the service account permission to trigger the cloud function.
-```shell
-gcloud run services add-iam-policy-binding export-to-bq \
-  --region=australia-southeast1 \
-  --member=serviceAccount:bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com \
-  --role="roles/run.invoker" --project=$LOGS_PROJECT_ID
-```
+#### B. Invoker Identity (`bq-export-invoker`)
 
-Grant the service account permission to receive Eventarc events.
-```shell
-gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
-  --member="serviceAccount:bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
-  --role="roles/eventarc.eventReceiver"
-```
+This service account is the identity Eventarc uses to securely trigger the private Cloud Run service.
 
-Allow the Pub/Sub service agent to create authentication tokens for the invoker service account. 
-This is required for Eventarc to invoke a private Cloud Run service.
-```shell
-PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
-gcloud iam service-accounts add-iam-policy-binding bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com \
-  --project=$LOGS_PROJECT_ID \
-  --role="roles/iam.serviceAccountTokenCreator" \
-  --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-pubsub.iam.gserviceaccount.com"
-```
+1.  **Create the service account:**
+    ```shell
+    gcloud iam service-accounts create bq-export-invoker \
+      --project=$LOGS_PROJECT_ID \
+      --display-name="Invokes the export-to-bq Cloud Function via Eventarc"
+    ```
 
-Grant the Cloud Storage service account permission to publish events.
-```shell
-PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
-gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
-  --member="serviceAccount:service-${PROJECT_NUMBER}@gs-project-accounts.iam.gserviceaccount.com" \
-  --role="roles/pubsub.publisher"
-```
+2.  **Allow the invoker to be discovered by Eventarc:** This role is necessary for Eventarc to manage events for this identity.
+    ```shell
+    gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
+      --member="serviceAccount:bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
+      --role="roles/eventarc.eventReceiver"
+    ```
 
-Create an EventArc trigger.
-```shell
-gcloud eventarc triggers create logs-updated \
-  --location=australia-southeast1 \
-  --destination-run-service=export-to-bq \
-  --destination-run-region=australia-southeast1 \
-  --project=$LOGS_PROJECT_ID \
-  --event-filters="type=google.cloud.storage.object.v1.finalized" \
-  --event-filters="bucket=$USAGE_LOGS_BUCKET" \
-  --service-account=bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com
-```
+#### C. Google-Managed Service Agents
+
+These commands grant permissions to Google's own service agents, which perform actions on your behalf.
+
+1.  **Allow Cloud Storage to publish Pub/Sub events:** When a new log file is created, this permission lets the Cloud Storage service agent publish a notification message for Eventarc.
+    ```shell
+    PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
+    gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
+      --member="serviceAccount:service-${PROJECT_NUMBER}@gs-project-accounts.iam.gserviceaccount.com" \
+      --role="roles/pubsub.publisher"
+    ```
+
+2.  **Grant the Eventarc Service Agent its default role:** While often applied automatically, explicitly granting this ensures the Eventarc agent can manage underlying resources like Pub/Sub subscriptions.
+    ```shell
+    gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
+       --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com" \
+       --role="roles/eventarc.serviceAgent"
+    ```
+
+3.  **Allow the Pub/Sub Service Agent to create auth tokens:** For Eventarc to invoke a private Cloud Run service, it uses a Pub/Sub push subscription. This permission allows the Pub/Sub agent to create an OIDC identity token for the `bq-export-invoker` service account, which is then used to authenticate to Cloud Run.
+    ```shell
+    gcloud projects add-iam-policy-binding $LOGS_PROJECT_ID \
+      --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-pubsub.iam.gserviceaccount.com" \
+      --role="roles/iam.serviceAccountTokenCreator"
+    ```
+
+4. **Allow the Eventarc Service Agent to validate the existence of the usage logs bucket:**
+    ```shell
+    PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
+    gcloud storage buckets add-iam-policy-binding gs://$USAGE_LOGS_BUCKET \
+      --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com" \
+      --role="roles/storage.bucketViewer"
+    ```
+
+---
+
+### Step 3: Deploy Resources
+
+With all permissions configured, you can now deploy the Cloud Run service and the Eventarc trigger.
+
+1.  **Deploy the Cloud Run service:** This command packages and deploys the function source code. The service is deployed as `--no-allow-unauthenticated`, meaning it requires IAM-based authentication to be invoked.
+    ```shell
+    gcloud run deploy export-to-bq \
+      --project $LOGS_PROJECT_ID \
+      --source ./cloud-functions/ \
+      --function export_usage_logs \
+      --region australia-southeast1 \
+      --service-account bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com \
+      --no-allow-unauthenticated \
+      --set-env-vars BQ_PROJECT_ID=$BQ_PROJECT_ID \
+      --set-env-vars BQ_DATASET_NAME=$BQ_DATASET_NAME \
+      --set-env-vars BQ_LOGS_TABLE_NAME=$BQ_LOGS_TABLE_NAME
+    ```
+
+2.  **Grant the invoker service account permission to call the new service:** Now that the service exists, bind the `bq-export-invoker` service account to it with the `run.invoker` role.
+    ```shell
+    gcloud run services add-iam-policy-binding export-to-bq \
+      --region=australia-southeast1 \
+      --member=serviceAccount:bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com \
+      --role="roles/run.invoker" \
+      --project=$LOGS_PROJECT_ID
+    ```
+
+3.  **Create the Eventarc trigger:** This final step connects the Cloud Storage bucket event (`object.finalized`) to the Cloud Run service, using the `bq-export-invoker` account as the authenticated intermediary.
+    ```shell
+    gcloud eventarc triggers create logs-updated \
+      --location=australia-southeast1 \
+      --destination-run-service=export-to-bq \
+      --destination-run-region=australia-southeast1 \
+      --project=$LOGS_PROJECT_ID \
+      --event-filters="type=google.cloud.storage.object.v1.finalized" \
+      --event-filters="bucket=$USAGE_LOGS_BUCKET" \
+      --service-account=bq-export-invoker@$LOGS_PROJECT_ID.iam.gserviceaccount.com
+    ```
