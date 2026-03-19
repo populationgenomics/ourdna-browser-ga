@@ -1,4 +1,4 @@
-# README-update.md
+# Exporting GA and downloads data to BQ
 
 Enable usage logs for the relevant project. You will need to know the bucket that the logs appear in.
 
@@ -42,11 +42,25 @@ This service account is the identity the Cloud Run service assumes while executi
       --display-name="BQ Export Runtime Service Account"
     ```
 
-2.  **Grant it permission to write to BigQuery:** This allows the function to insert data into the target table in the separate BigQuery project.
+2.  **Grant permission to write to BigQuery:** This allows the function to insert data into the target table in the separate BigQuery project.
     ```shell
     gcloud projects add-iam-policy-binding $BQ_PROJECT_ID \
       --member="serviceAccount:bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
       --role="roles/bigquery.dataEditor"
+    ```
+
+3. **Grant permission to run BigQuery jobs:** This enables the function to run the jobs that will insert data into the BigQuery table.
+    ```shell
+    gcloud projects add-iam-policy-binding $BQ_PROJECT_ID \
+      --member="serviceAccount:bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
+      --role="roles/bigquery.jobUser"
+    ```
+
+4. **Allow the Cloud Run runtime service account to read the log files from the bucket:**
+    ```shell
+    gcloud storage buckets add-iam-policy-binding gs://$USAGE_LOGS_BUCKET \
+      --member="serviceAccount:bq-export-runtime@$LOGS_PROJECT_ID.iam.gserviceaccount.com" \
+      --role="roles/storage.objectViewer"
     ```
 
 #### B. Invoker Identity (`bq-export-invoker`)
