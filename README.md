@@ -115,6 +115,14 @@ These commands grant permissions to Google's own service agents, which perform a
       --role="roles/storage.bucketViewer"
     ```
 
+5. **Grant the BigQuery Service Agent access to the usage logs bucket:**
+    ```shell
+    PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
+    gcloud storage buckets add-iam-policy-binding gs://$USAGE_LOGS_BUCKET \
+      --member="serviceAccount:ga-${PROJECT_NUMBER}@bigquery-encryption.iam.gserviceaccount.com" \
+      --role="roles/storage.objectViewer"
+    ```
+
 ---
 
 ### Step 3: Deploy Resources
