@@ -109,7 +109,6 @@ These commands grant permissions to Google's own service agents, which perform a
 
 4. **Allow the Eventarc Service Agent to validate the existence of the usage logs bucket:**
     ```shell
-    PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
     gcloud storage buckets add-iam-policy-binding gs://$USAGE_LOGS_BUCKET \
       --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com" \
       --role="roles/storage.bucketViewer"
@@ -117,9 +116,8 @@ These commands grant permissions to Google's own service agents, which perform a
 
 5. **Grant the BigQuery Service Agent access to the usage logs bucket:**
     ```shell
-    PROJECT_NUMBER=$(gcloud projects describe $LOGS_PROJECT_ID --format="value(projectNumber)")
     gcloud storage buckets add-iam-policy-binding gs://$USAGE_LOGS_BUCKET \
-      --member="serviceAccount:ga-${PROJECT_NUMBER}@bigquery-encryption.iam.gserviceaccount.com" \
+      --member="serviceAccount:bq-${PROJECT_NUMBER}@bigquery-encryption.iam.gserviceaccount.com" \
       --role="roles/storage.objectViewer"
     ```
 
