@@ -3,7 +3,7 @@
 Enable usage logs for the relevant project. You will need to know the bucket that the logs appear in.
 
 > [!NOTE]
-> Ensure the `$USAGE_LOGS_BUCKET` variable is set to the raw bucket name *without* the `gs://` prefix (e.g., `usage-logs-test-bucket`, not `gs://usage-logs-test-bucket`).
+> Ensure the `$USAGE_LOGS_BUCKET` variable is set to the raw bucket name *without* the `gs://` prefix (e.g., `your-logs-bucket`, not `gs://your-logs-bucket`).
 > Eventarc requires the bucket name strictly in this format.
 
 Fill in the `.env` file with the required project and resource names.
